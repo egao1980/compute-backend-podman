@@ -4,7 +4,7 @@ Rootless **podman** backend for [`compute-protocol`](https://github.com/egao1980
 
 Builds `podman run` argv (`--network none` unless `:allow`, `--memory`, `--cpus`, `-v src:dst:ro|rw`, `-w`, `-i`, `--timeout`) and runs every podman call through `process-protocol` (the backend's `:process-backend`, else `*process-backend*`, else a `process-backend-uiop` instance).
 
-A `sandbox-network-policy` still starts with `--network none` plus annotation `compute-protocol.egress-proxy=1`. **Podman/CNI do not enforce host/port.** A sidecar proxy must call `assert-egress-allowed` (host equal or `"*"`, port equal) before opening a connection; `:allow` permits any destination. `podman-egress-proxy-needed-p` is T when the spec carries a policy.
+A `sandbox-network-policy` still starts with `--network none` plus annotation `compute-protocol.egress-proxy=1`. **Podman/CNI do not enforce host/port.** A sidecar proxy must call `assert-egress-allowed` before opening a connection. It decides with `compute-protocol:confinement-decide :connect` (host `"*"` or equal ignoring case, port equal; 0.3.1); `:allow` permits any destination. `podman-egress-proxy-needed-p` is T when the spec carries a policy.
 
 ## Warm sessions, copy, build (0.3.0)
 
