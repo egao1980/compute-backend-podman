@@ -110,33 +110,24 @@ CNI / `--network none` do not enforce host/port."
 (defun assert-egress-allowed (spec host port)
   "Signal COMPUTE-PROTOCOL:SANDBOX-DENIED unless SPEC allows HOST:PORT.
 
-:allow permits any destination. A SANDBOX-NETWORK-POLICY matches when an
-egress rule has host equal to HOST or \"*\" and port equal to PORT.
-:none and unmatched rules are denied. CNI does not enforce this — a
+The decision is COMPUTE-PROTOCOL:CONFINEMENT-DECIDE :CONNECT on SPEC's
+network: :allow permits any destination; a SANDBOX-NETWORK-POLICY matches
+when an egress rule's port is PORT and its host is \"*\" or HOST (ignoring
+case); :none and unmatched rules are denied. CNI does not enforce this — a
 sidecar proxy must call this helper before opening a connection."
   (check-type host string)
   (check-type port integer)
   (let* ((spec (compute-protocol:coerce-sandbox-spec spec))
-         (network (compute-protocol:sandbox-spec-network spec)))
-    (cond
-      ((eq network :allow)
-       t)
-      ((compute-protocol:sandbox-network-policy-p network)
-       (unless (some (lambda (rule)
-                       (and (or (string= (compute-protocol:egress-rule-host rule) host)
-                                (string= (compute-protocol:egress-rule-host rule) "*"))
-                            (= (compute-protocol:egress-rule-port rule) port)))
-                     (compute-protocol:sandbox-network-policy-egress network))
-         (error 'compute-protocol:sandbox-denied
-                :spec spec
-                :policy :egress
-                :message (format nil "egress to ~a:~a is not allowed" host port)))
-       t)
-      (t
-       (error 'compute-protocol:sandbox-denied
-              :spec spec
-              :policy :egress
-              :message (format nil "egress to ~a:~a is not allowed" host port))))))
+         (confinement (compute-protocol:make-confinement
+                       :network (compute-protocol:sandbox-spec-network spec)
+                       :deny-read '())))
+    (unless (eq :allow (compute-protocol:confinement-decide
+                        confinement :connect (cons host port)))
+      (error 'compute-protocol:sandbox-denied
+             :spec spec
+             :policy :egress
+             :message (format nil "egress to ~a:~a is not allowed" host port)))
+    t))
 
 ;;; ------------------------------------------------------------------
 ;;; argv builders (pure: they never run podman)

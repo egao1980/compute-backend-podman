@@ -1,0 +1,38 @@
+;;; cl-repo.lock -- auto-generated, do not edit
+((:system "alexandria" :version "1.0.1" :index-digest
+  "sha256:bf8a088cb72d10749fba2ad60f9896e47b2e7dd93a2bd590ff02bf214d04ed09"
+  :registry "https://ghcr.io")
+ (:system "babel" :version "0.5.0" :index-digest
+  "sha256:d983791b1f2b1116fc23e003dede3beb0df1546bdf3872d35153be2d1e47e013"
+  :registry "https://ghcr.io")
+ (:system "bordeaux-threads" :version "0.9.4" :index-digest
+  "sha256:d8a0e4c91b78100a7b11595c2b954ab34c0ed2650686bedf5ee3b6b6fcb446f3"
+  :registry "https://ghcr.io")
+ (:system "cl-ppcre" :version "2.1.2" :index-digest
+  "sha256:87838d0bb421286e3e8797b5068f45750d1ff9c529af2758b5349731ea55ccdb"
+  :registry "https://ghcr.io")
+ (:system "compute-protocol" :version "0.5.0" :index-digest
+  "sha256:694cad4854b98d1e0cdd9e4b7d994bf72194b1c2c155fd9d6895a8ac2f1b1f28"
+  :registry "https://ghcr.io")
+ (:system "dissect" :version "1.0.0" :index-digest
+  "sha256:ad260c48c9d7e7551f83c25d859ac1ad1c708e24c11ef727ddc675658f1b1d2c"
+  :registry "https://ghcr.io")
+ (:system "process-backend-uiop" :version "0.3.5" :index-digest
+  "sha256:b468115892dd4668cd5ad109a8407bdb9a26f8da434aa37e2fc16d33fca1e45d"
+  :registry "https://ghcr.io")
+ (:system "process-protocol" :version "0.4.2" :index-digest
+  "sha256:6f2f768cf8272d671ca3ce52b98f55ff28d6b406cebed4a89c4e6b63a06f2a08"
+  :registry "https://ghcr.io")
+ (:system "rove" :version "0.13.3" :index-digest
+  "sha256:0091f1a087230a6e0b7f916c4a6305b4d601ed5ac44029f2b92a3eaed7a5b51e"
+  :registry "https://ghcr.io")
+ (:system "trivial-features" :version "1.0" :index-digest
+  "sha256:065c5a762d8346b68c55d522577d611f5e084f8d0638e3217be822951a18009b"
+  :registry "https://ghcr.io")
+ (:system "trivial-gray-streams" :version "2.1" :index-digest
+  "sha256:3e24b9712a66f2325b95c553d2da0e975a3646751bb061076e1b3248e22a3534"
+  :registry "https://ghcr.io"))
+;;; the project files this lock was resolved from
+(:inputs
+ (("compute-backend-podman.asd"
+   "sha256:9fc01032e270d38b186ac153aa8f9e130978c7296288fd31e13a3f5233296100")))

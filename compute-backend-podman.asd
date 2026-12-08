@@ -1,5 +1,5 @@
 (defsystem "compute-backend-podman"
-  :version "0.3.0"
+  :version "0.3.1"
   :description "Podman backend for compute-protocol (rootless podman run, warm sessions on podman exec, cp, build)"
   :author "egao1980"
   :license "MIT"
@@ -18,6 +18,7 @@
   :serial t
   :components ((:file "package")
                (:file "backend-test")
+               (:file "egress-test")       ; 0.3.1: egress via confinement-decide
                (:file "session-test")      ; 0.3.0 argv: open / exec / rm / cp / build
                (:file "live-test")         ; gated on `podman info` + a local image
                (:file "demo-test"))
