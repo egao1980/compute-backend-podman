@@ -1,7 +1,7 @@
 (defsystem "compute-backend-podman"
   :version "0.3.1"
   :description "Podman backend for compute-protocol (rootless podman run, warm sessions on podman exec, cp, build)"
-  :author "egao1980"
+  :author "Nikolai Matiushev"
   :license "MIT"
   :depends-on ((:version "compute-protocol" "0.4.0")
                (:version "process-protocol" "0.4.1")
