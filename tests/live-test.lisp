@@ -60,6 +60,29 @@
      (ok (eql 0 (%code r)))
      (ok (equal (format nil "hi~%/tmp~%") (%out r))))))
 
+(deftest live-output-limit
+  ;; #7 (compute-protocol 0.6.0): SANDBOX-SPEC :OUTPUT-LIMIT caps each stream, one-shot
+  ;; and on a session; SANDBOX-RESULT-TRUNCATED names the cut stream.
+  (live-lane
+    (let ((spec (compute-protocol:make-sandbox-spec
+                 :command '("sh" "-c" "head -c 200000 /dev/zero | tr '\\0' x; echo done >&2")
+                 :output-limit 1000)))
+      (testing "one-shot"
+        (let ((r (compute-protocol:run-sandboxed (%live-backend) spec)))
+          (ok (<= (length (%out r)) 1000) (format nil "~d characters kept" (length (%out r))))
+          (ok (member :output (compute-protocol:sandbox-result-truncated r)))))
+      (testing "session"
+        (compute-protocol:with-sandbox (s (%live-backend) '())
+          (let ((r (compute-protocol:run-sandboxed s spec)))
+            (ok (<= (length (%out r)) 1000) (format nil "~d characters kept" (length (%out r))))
+            (ok (member :output (compute-protocol:sandbox-result-truncated r))))))
+      (testing "under the cap: nothing truncated"
+        (let ((r (compute-protocol:run-sandboxed
+                  (%live-backend)
+                  (compute-protocol:make-sandbox-spec :command '("echo" "hi") :output-limit 1000))))
+          (ok (equal (format nil "hi~%") (%out r)))
+          (ok (null (compute-protocol:sandbox-result-truncated r))))))))
+
 (deftest live-warm-session
   (live-lane
    (let* ((host (%live-tmp))
