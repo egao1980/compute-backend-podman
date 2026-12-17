@@ -48,10 +48,20 @@ process-protocol."))
     (pathname (uiop:native-namestring x))
     (symbol (string x))))
 
-(defun %env-name (key)
-  (etypecase key
-    (string key)
-    (symbol (symbol-name key))))
+(defun %env-name (key spec)
+  "KEY as an environment variable name. Empty, holding = or NUL, or starting with - →
+COMPUTE-PROTOCOL:COMPUTE-ERROR (it would not name one variable)."
+  (let ((name (etypecase key
+                (string key)
+                (symbol (symbol-name key)))))
+    (when (or (zerop (length name))
+              (char= #\- (char name 0))
+              (find #\= name)
+              (find (code-char 0) name))
+      (error 'compute-protocol:compute-error
+             :spec spec
+             :message (format nil "not an environment variable name: ~s" name)))
+    name))
 
 (defun %container-path (x)
   "Container-side path: always POSIX, whatever the host (podman on Windows takes
@@ -75,20 +85,45 @@ process-protocol."))
     (format nil "~a:~a:~(~a~)" (%trim-separator (%namestring src))
             (%trim-separator (%container-path dst)) mode)))
 
+(defun image-reference-p (x)
+  "True when X is a string that can only be read as an image reference: ASCII letters,
+digits and . _ - / : @, starting with a letter or digit. So it never starts with -
+\(a podman option) and holds no space or control character."
+  (flet ((ascii-alnum-p (c) (and (char< c (code-char 128)) (alphanumericp c))))
+    (and (stringp x)
+         (plusp (length x))
+         (ascii-alnum-p (char x 0))
+         (every (lambda (c) (or (ascii-alnum-p c) (find c "._-/:@"))) x))))
+
 (defun %image (spec default-image)
-  (let ((rt (compute-protocol:sandbox-spec-runtime spec)))
-    (cond
-      ((stringp rt) rt)
-      (default-image default-image)
-      (t "sbcl"))))
+  "SPEC's image (:RUNTIME, else DEFAULT-IMAGE, else \"sbcl\"), checked by
+IMAGE-REFERENCE-P: never a podman option (#6)."
+  (let* ((rt (compute-protocol:sandbox-spec-runtime spec))
+         (image (cond ((stringp rt) rt)
+                      (default-image default-image)
+                      (t "sbcl"))))
+    (unless (image-reference-p image)
+      (error 'compute-protocol:compute-error
+             :spec spec
+             :message (format nil "not an image reference: ~s (want name[:tag][@digest], ~
+                                   starting with a letter or digit)"
+                              image)))
+    image))
 
 (defun %command-strings (spec)
   (mapcar (lambda (arg) (if (stringp arg) arg (princ-to-string arg)))
           (compute-protocol:sandbox-spec-command spec)))
 
-(defun %env-args (spec)
+(defun %env-args (spec &key unset)
+  "`-e NAME=VALUE` per SPEC :ENV entry. A NIL value sets nothing; with UNSET it is
+`--unsetenv NAME` (podman run: removes the image's value too)."
   (loop for (k . v) in (compute-protocol:sandbox-spec-env spec)
-        append (list "-e" (format nil "~a=~a" (%env-name k) v))))
+        for name = (%env-name k spec)
+        if v
+          append (list "-e" (format nil "~a=~a" name v))
+        else
+          when unset
+            append (list "--unsetenv" name)))
 
 (defun %workdir-args (spec)
   (let ((dir (compute-protocol:sandbox-spec-directory spec)))
@@ -156,7 +191,9 @@ mounts, env, working directory."
 omits that flag. A policy also adds annotation
 `compute-protocol.egress-proxy=1` as a marker for a sidecar that must
 call ASSERT-EGRESS-ALLOWED. Podman/CNI do not filter host/port.
-Mounts are `-v src:dst:ro|rw`; :DIRECTORY → `-w`; :INPUT → `-i`."
+Mounts are `-v src:dst:ro|rw`; :DIRECTORY → `-w`; :INPUT → `-i`; :ENV → `-e K=V`,
+`--unsetenv K` for a NIL value. Then `--`, the image (IMAGE-REFERENCE-P, else
+COMPUTE-PROTOCOL:COMPUTE-ERROR) and the command."
   (let ((spec (compute-protocol:coerce-sandbox-spec spec)))
     (append
      (list program "run" "--rm")
@@ -165,9 +202,9 @@ Mounts are `-v src:dst:ro|rw`; :DIRECTORY → `-w`; :INPUT → `-i`."
      (let ((wall (compute-protocol:sandbox-spec-wall-clock spec)))
        (when wall (list "--timeout" (princ-to-string (ceiling wall)))))
      (%mount-args spec)
-     (%env-args spec)
+     (%env-args spec :unset t)
      (%workdir-args spec)
-     (list (%image spec default-image))
+     (list "--" (%image spec default-image))
      (%command-strings spec))))
 
 (defun podman-open-argv (spec &key default-image name (program "podman"))
@@ -182,9 +219,9 @@ session brings its own)."
      (when name (list "--name" name))
      (%container-options spec)
      (%mount-args spec)
-     (%env-args spec)
+     (%env-args spec :unset t)
      (%workdir-args spec)
-     (list "--entrypoint" "sleep" (%image spec default-image) "infinity"))))
+     (list "--entrypoint" "sleep" "--" (%image spec default-image) "infinity"))))
 
 (defun podman-exec-argv (container spec &key (program "podman"))
   "Build the `podman exec` argv running SPEC's command in CONTAINER (id or
@@ -237,19 +274,27 @@ CONTAINER except its init (the idle `sleep`)."
 (defun %program (backend)
   (if backend (podman-program backend) "podman"))
 
-(defun %run-podman (backend argv &key input timeout spec)
-  "Run ARGV → (values exit-code stdout stderr), or :TIMEOUT as the exit code
-when TIMEOUT seconds pass (the podman client is killed). A podman that cannot
-be started → COMPUTE-PROTOCOL:COMPUTE-ERROR."
+(defun %output-limit (spec)
+  "SPEC's :OUTPUT-LIMIT, else COMPUTE-PROTOCOL:*DEFAULT-OUTPUT-LIMIT* (compute-protocol
+0.6.0): a container that prints without end cannot fill the host's memory."
+  (or (compute-protocol:sandbox-spec-output-limit spec)
+      compute-protocol:*default-output-limit*))
+
+(defun %run-podman (backend argv &key input timeout spec output-limit)
+  "Run ARGV → (values exit-code stdout stderr truncated), or :TIMEOUT as the exit code
+when TIMEOUT seconds pass (the podman client is killed). OUTPUT-LIMIT: bytes kept per
+stream (NIL: all); TRUNCATED lists the streams cut (process-protocol RUN). A podman that
+cannot be started → COMPUTE-PROTOCOL:COMPUTE-ERROR."
   (handler-case
       (process-protocol:run argv
                             :backend (%process-backend backend)
                             :input input
                             :output :string
                             :error-output :string
+                            :output-limit output-limit
                             :timeout timeout)
     (process-protocol:process-timeout-error ()
-      (values :timeout "" ""))
+      (values :timeout "" "" nil))
     (process-protocol:process-error (c)
       (error 'compute-protocol:compute-error
              :spec spec
@@ -274,13 +319,15 @@ with more seconds), ABORT-EXECUTION and ABORT (→ NIL)."
   (let ((limit (compute-protocol:sandbox-spec-wall-clock spec))
         (input (compute-protocol:sandbox-spec-input spec)))
     (loop
-      (multiple-value-bind (code out err)
-          (%run-podman backend argv :input input :timeout limit :spec spec)
+      (multiple-value-bind (code out err truncated)
+          (%run-podman backend argv :input input :timeout limit :spec spec
+                                    :output-limit (%output-limit spec))
         (unless (eq code :timeout)
           (return (compute-protocol:make-sandbox-result
                    :exit-code code
                    :stdout out
                    :stderr err
+                   :truncated truncated
                    :artifacts (compute-protocol:sandbox-spec-artifacts spec))))
         (when on-timeout (funcall on-timeout))
         (let ((extra
@@ -316,13 +363,15 @@ with more seconds), ABORT-EXECUTION and ABORT (→ NIL)."
   (let* ((spec (compute-protocol:coerce-sandbox-spec spec))
          (argv (podman-argv spec :default-image (podman-default-image backend)
                                  :program (podman-program backend))))
-    (multiple-value-bind (code out err)
+    (multiple-value-bind (code out err truncated)
         (%run-podman backend argv :input (compute-protocol:sandbox-spec-input spec)
-                                  :spec spec)
+                                  :spec spec
+                                  :output-limit (%output-limit spec))
       (compute-protocol:make-sandbox-result
        :exit-code code
        :stdout out
        :stderr err
+       :truncated truncated
        :artifacts (compute-protocol:sandbox-spec-artifacts spec)))))
 
 ;;; ------------------------------------------------------------------
