@@ -2,7 +2,11 @@
 
 Rootless **podman** backend for [`compute-protocol`](https://github.com/egao1980/compute-protocol).
 
-Builds `podman run` argv (`--network none` unless `:allow`, `--memory`, `--cpus`, `-v src:dst:ro|rw`, `-w`, `-i`, `--timeout`) and runs every podman call through `process-protocol` (the backend's `:process-backend`, else `*process-backend*`, else a `process-backend-uiop` instance).
+Builds `podman run` argv (`--network none` unless `:allow`, `--memory`, `--cpus`, `-v src:dst:ro|rw`, `-w`, `-i`, `--timeout`, `-e K=V`, `--unsetenv K` for a NIL value, then `-- IMAGE argv…`) and runs every podman call through `process-protocol` (the backend's `:process-backend`, else `*process-backend*`, else a `process-backend-uiop` instance).
+
+0.4.0 (compute-protocol 0.6.0):
+- The image (`:runtime`, else the default image) must pass `image-reference-p` (ASCII letters, digits, `._-/:@`, starting with a letter or digit), else `compute-error`; it comes after `--`, so it is never read as a podman option. An env name that is empty, starts with `-` or holds `=` → `compute-error`.
+- `:output-limit` (default `compute-protocol:*default-output-limit*`, 16 MiB per stream) caps stdout and stderr of `run-sandboxed`, one-shot and on a session; `sandbox-result-truncated` names the cut streams.
 
 A `sandbox-network-policy` still starts with `--network none` plus annotation `compute-protocol.egress-proxy=1`. **Podman/CNI do not enforce host/port.** A sidecar proxy must call `assert-egress-allowed` before opening a connection. It decides with `compute-protocol:confinement-decide :connect` (host `"*"` or equal ignoring case, port equal; 0.3.1); `:allow` permits any destination. `podman-egress-proxy-needed-p` is T when the spec carries a policy.
 
@@ -10,7 +14,7 @@ A `sandbox-network-policy` still starts with `--network none` plus annotation `c
 
 Terminal-Bench semantics (agent-eval E0): one container lives across several commands.
 
-- `open-sandbox backend spec` → `podman-sandbox-session`: `podman run -d --rm --name compute-… [--network none] [--cpus] [--memory] [-v …] [-e …] [-w DIR] --entrypoint sleep IMAGE infinity`.
+- `open-sandbox backend spec` → `podman-sandbox-session`: `podman run -d --rm --name compute-… [--network none] [--cpus] [--memory] [-v …] [-e …] [-w DIR] --entrypoint sleep -- IMAGE infinity`.
 - `run-sandboxed session spec` → `podman exec [-i] [-w DIR] [-e K=V …] ID argv…`. `:input` is piped to stdin; past `:wall-clock` → `sandbox-timeout` (`extend-limit` / `abort-execution` / `abort`), the exec client is killed and, with `:kill-on-timeout t` (default), every process in the container but its init (`kill -s KILL -- -1`).
 - `close-sandbox session` → `podman rm -f -t 0 ID`; idempotent. `with-sandbox` closes on every exit.
 - Mounts: `(src dst :rw)` → `src:dst:rw`; default `:ro` (`compute-protocol:parse-mount`).

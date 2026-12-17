@@ -62,6 +62,58 @@
     (ng (compute-backend-podman:podman-egress-proxy-needed-p
          (compute-protocol:make-sandbox-spec :network :allow)))))
 
+;;; #6 (2026-12-17 review): the image is a reference, never a podman option.
+
+(deftest-parametrize image-reference-refused
+    ((image)
+     :ids ("flag" "flag-eq" "volume" "space" "empty" "newline")
+     ("--privileged") ("--network=host") ("-v/:/host") ("alpine id") ("") ((format nil "alpine~%")))
+  (ok (signals (compute-backend-podman:podman-argv
+                (compute-protocol:make-sandbox-spec :runtime image :command '("alpine" "id")))
+               'compute-protocol:compute-error)
+      "podman run")
+  (ok (signals (compute-backend-podman:podman-open-argv
+                (compute-protocol:make-sandbox-spec :runtime image))
+               'compute-protocol:compute-error)
+      "podman run -d")
+  (ok (signals (compute-backend-podman:podman-argv
+                (compute-protocol:make-sandbox-spec :command '("true"))
+                :default-image image)
+               'compute-protocol:compute-error)
+      "the default image too"))
+
+(deftest-parametrize image-reference-accepted
+    ((image)
+     :ids ("name" "tag" "registry" "localhost" "digest")
+     ("alpine") ("alpine:3.20") ("docker.io/library/alpine:3.20")
+     ("localhost/compute-build:abc12")
+     ("alpine@sha256:0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"))
+  (let ((argv (compute-backend-podman:podman-argv
+               (compute-protocol:make-sandbox-spec :runtime image :command '("id")))))
+    (ok (%has-seq argv (list "--" image "id")) "-- ends the options before the image")))
+
+(deftest env-nil-value-unsets
+  (let* ((spec (compute-protocol:make-sandbox-spec
+                :runtime "alpine" :command '("env") :env '(("A" . nil) ("B" . "2"))))
+         (run (compute-backend-podman:podman-argv spec))
+         (open (compute-backend-podman:podman-open-argv spec))
+         (exec (compute-backend-podman:podman-exec-argv "cid" spec)))
+    (dolist (argv (list run open exec))
+      (ng (find "A=NIL" argv :test #'equal) "no K=NIL")
+      (ng (find "A=" argv :test #'equal))
+      (ok (%has-seq argv '("-e" "B=2"))))
+    (ok (%has-seq run '("--unsetenv" "A")) "run: unset in the container")
+    (ok (%has-seq open '("--unsetenv" "A")) "session container: unset")
+    (ng (find "--unsetenv" exec :test #'equal) "exec has no --unsetenv: the variable is left out")))
+
+(deftest env-name-refused
+  (dolist (name '("" "A=B" "-e"))
+    (ok (signals (compute-backend-podman:podman-argv
+                  (compute-protocol:make-sandbox-spec :runtime "alpine" :command '("env")
+                                                      :env (list (cons name "x"))))
+                 'compute-protocol:compute-error)
+        (format nil "env name ~s" name))))
+
 (deftest assert-egress-allowed-allow
   (ok (compute-backend-podman:assert-egress-allowed
        (compute-protocol:make-sandbox-spec :network :allow)

@@ -25,6 +25,7 @@
            #:podman-copy-to
            #:podman-copy-from
            #:podman-build-image
-           #:podman-available-p))
+           #:podman-available-p
+           #:image-reference-p))
 
 (in-package #:compute-backend-podman)

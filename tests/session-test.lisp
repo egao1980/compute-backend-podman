@@ -21,7 +21,7 @@
                       :directory "/app" :input "hi"))))
     (ok (equal '("podman" "run" "--rm" "-i") (subseq argv 0 4)))
     (ok (%has-seq argv '("-v" "/h:/logs:rw")))
-    (ok (%has-seq argv '("-w" "/app" "alpine" "cat"))))
+    (ok (%has-seq argv '("-w" "/app" "--" "alpine" "cat"))))
   (ng (find "-i" (compute-backend-podman:podman-argv (%spec :command '("true")))
             :test #'equal)))
 
@@ -40,14 +40,14 @@
     (ok (%has-seq argv '("-v" "/h/logs:/logs:rw")))
     (ok (%has-seq argv '("-e" "A=1")))
     (ok (%has-seq argv '("-w" "/app")))
-    (ok (equal '("--entrypoint" "sleep" "alpine:3.20" "infinity") (last argv 4)))
+    (ok (equal '("--entrypoint" "sleep" "--" "alpine:3.20" "infinity") (last argv 5)))
     (ng (find "--timeout" argv :test #'equal))
     (ng (find "ignored" argv :test #'equal)))
   (testing "network :allow omits --network none; default image"
     (let ((argv (compute-backend-podman:podman-open-argv
                  (%spec :network :allow) :default-image "debian")))
       (ng (%has-seq argv '("--network" "none")))
-      (ok (%has-seq argv '("sleep" "debian" "infinity"))))))
+      (ok (%has-seq argv '("sleep" "--" "debian" "infinity"))))))
 
 (deftest podman-exec-argv-shape
   (ok (equal '("podman" "exec" "-i" "-w" "/app" "-e" "K=v" "cid" "bash" "-c" "echo hi")
@@ -87,6 +87,35 @@
                  'compute-protocol:compute-error))
     (ok (signals (compute-backend-podman:podman-copy-to s "/h" "/c")
                  'compute-protocol:compute-error))))
+
+;;; #7: the output cap reaches process-protocol RUN, the cut streams the result.
+
+(defclass recording-process-backend (process-protocol:process-backend)
+  ((calls :initform '() :accessor recorded-calls)))
+
+(defmethod process-protocol:backend-run ((b recording-process-backend) command
+                                         &rest keys &key &allow-other-keys)
+  (push (cons command keys) (recorded-calls b))
+  (if (equal "exec" (second command))
+      (values 0 "cut" "" '(:output))
+      (values 0 "cid" "" nil)))
+
+(deftest output-limit-passed-and-reported
+  (let* ((pb (make-instance 'recording-process-backend))
+         (b (compute-backend-podman:make-podman-compute-backend :process-backend pb)))
+    (testing "one-shot: the spec's limit"
+      (compute-protocol:run-sandboxed b (%spec :command '("true") :runtime "alpine"
+                                               :output-limit 1234))
+      (ok (eql 1234 (getf (rest (first (recorded-calls pb))) :output-limit))))
+    (testing "one-shot: the default limit"
+      (compute-protocol:run-sandboxed b (%spec :command '("true") :runtime "alpine"))
+      (ok (eql compute-protocol:*default-output-limit*
+               (getf (rest (first (recorded-calls pb))) :output-limit))))
+    (testing "session exec: limit and truncated"
+      (compute-protocol:with-sandbox (s b (%spec :runtime "alpine"))
+        (let ((r (compute-protocol:run-sandboxed s (%spec :command '("yes") :output-limit 3))))
+          (ok (eql 3 (getf (rest (first (recorded-calls pb))) :output-limit)))
+          (ok (equal '(:output) (compute-protocol:sandbox-result-truncated r))))))))
 
 (deftest missing-podman-is-compute-error
   (let ((b (compute-backend-podman:make-podman-compute-backend
