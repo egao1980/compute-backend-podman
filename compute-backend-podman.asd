@@ -13,7 +13,7 @@
   :in-order-to ((test-op (test-op "compute-backend-podman/tests"))))
 
 (defsystem "compute-backend-podman/tests"
-  :depends-on ("compute-backend-podman" "rove")
+  :depends-on ("compute-backend-podman" (:version "rove" "0.15.1") (:version "rove-fixtures" "0.1.2"))
   :pathname "tests"
   :serial t
   :components ((:file "package")
