@@ -95,8 +95,9 @@
 
 (defmethod process-protocol:backend-run ((b recording-process-backend) command
                                          &rest keys &key &allow-other-keys)
+  "Cuts the output of `podman exec` and of any command `yes`."
   (push (cons command keys) (recorded-calls b))
-  (if (equal "exec" (second command))
+  (if (or (equal "exec" (second command)) (equal "yes" (first (last command))))
       (values 0 "cut" "" '(:output))
       (values 0 "cid" "" nil)))
 
@@ -114,8 +115,35 @@
     (testing "session exec: limit and truncated"
       (compute-protocol:with-sandbox (s b (%spec :runtime "alpine"))
         (let ((r (compute-protocol:run-sandboxed s (%spec :command '("yes") :output-limit 3))))
-          (ok (eql 3 (getf (rest (first (recorded-calls pb))) :output-limit)))
+          (ok (find 3 (recorded-calls pb) :key (lambda (call) (getf (rest call) :output-limit))))
           (ok (equal '(:output) (compute-protocol:sandbox-result-truncated r))))))))
+
+(deftest a-cut-command-is-stopped
+  ;; #9: the podman client dies at the cap, its container does not.
+  (flet ((commands (function &rest options)
+           (let ((pb (make-instance 'recording-process-backend)))
+             (funcall function (apply #'compute-backend-podman:make-podman-compute-backend
+                                      :process-backend pb options))
+             (reverse (mapcar #'first (recorded-calls pb)))))
+         (run (where command)
+           (compute-protocol:run-sandboxed where (%spec :command (list command) :runtime "alpine"))))
+    (testing "one-shot: the named container is removed"
+      (destructuring-bind (run remove) (commands (lambda (b) (run b "yes")))
+        (let ((name (second (member "--name" run :test #'equal))))
+          (ok (stringp name))
+          (ok (equal (compute-backend-podman:podman-remove-argv name) remove)))))
+    (testing "one-shot: nothing to remove after a run that ended"
+      (ok (= 1 (length (commands (lambda (b) (run b "true")))))))
+    (flet ((session (b)
+             (compute-protocol:with-sandbox (s b (%spec :runtime "alpine"))
+               (run s "yes"))))
+      (testing "session: its processes are killed"
+        (ok (member (compute-backend-podman:podman-kill-argv "cid") (commands #'session)
+                    :test #'equal)))
+      (testing "session: not with :KILL-ON-TIMEOUT NIL"
+        (ng (member (compute-backend-podman:podman-kill-argv "cid")
+                    (commands #'session :kill-on-timeout nil)
+                    :test #'equal))))))
 
 (deftest missing-podman-is-compute-error
   (let ((b (compute-backend-podman:make-podman-compute-backend

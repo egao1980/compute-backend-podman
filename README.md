@@ -4,6 +4,10 @@ Rootless **podman** backend for [`compute-protocol`](https://github.com/egao1980
 
 Builds `podman run` argv (`--network none` unless `:allow`, `--memory`, `--cpus`, `-v src:dst:ro|rw`, `-w`, `-i`, `--timeout`, `-e K=V`, `--unsetenv K` for a NIL value, then `-- IMAGE argv…`) and runs every podman call through `process-protocol` (the backend's `:process-backend`, else `*process-backend*`, else a `process-backend-uiop` instance).
 
+0.4.1: a command whose output is cut at `:output-limit` is stopped ([#9](https://github.com/egao1980/compute-backend-podman/issues/9)). Before, only the podman client died and the container ran on.
+- One-shot: the container is named (`compute-…`) and removed with `podman rm -f`, also on a non-local exit.
+- Session: with `:kill-on-timeout t` (default), every process in the container but its init is killed, as past `:wall-clock`. That includes background processes of earlier commands: raise `:output-limit`, or pass `:kill-on-timeout nil`, to keep them.
+
 0.4.0 (compute-protocol 0.6.0):
 - The image (`:runtime`, else the default image) must pass `image-reference-p` (ASCII letters, digits, `._-/:@`, starting with a letter or digit), else `compute-error`; it comes after `--`, so it is never read as a podman option. An env name that is empty, starts with `-` or holds `=` → `compute-error`.
 - `:output-limit` (default `compute-protocol:*default-output-limit*`, 16 MiB per stream) caps stdout and stderr of `run-sandboxed`, one-shot and on a session; `sandbox-result-truncated` names the cut streams.
