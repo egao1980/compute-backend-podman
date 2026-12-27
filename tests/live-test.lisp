@@ -83,6 +83,52 @@
           (ok (equal (format nil "hi~%") (%out r)))
           (ok (null (compute-protocol:sandbox-result-truncated r))))))))
 
+(defparameter *capped-commands*
+  '(("prints without end" "yes")
+    ("goes quiet past the cap" "sh" "-c" "head -c 200000 /dev/zero | tr '\\0' x; exec sleep 40"))
+  "(label . command): commands still running when their output is cut.")
+
+(defun %eventually (predicate &optional (seconds 5))
+  "True as soon as PREDICATE is, trying for SECONDS."
+  (loop repeat (* 5 seconds)
+          thereis (funcall predicate)
+        do (sleep 1/5)))
+
+(defun %podman-output (&rest args)
+  "Standard output of podman ARGS."
+  (nth-value 1 (process-protocol:run (cons "podman" args)
+                                     :backend (process-backend-uiop:make-uiop-process-backend)
+                                     :output :string :error-output nil :timeout 60)))
+
+(deftest live-output-limit-stops-the-command
+  ;; #9: past the cap the podman client is gone; its command must not run on.
+  ;; :WALL-CLOCK only bounds the damage when it does.
+  (live-lane
+    (flet ((capped (where command)
+             (let* ((start (get-internal-real-time))
+                    (r (compute-protocol:run-sandboxed
+                        where (compute-protocol:make-sandbox-spec
+                               :command command :output-limit 1000 :wall-clock 60)))
+                    (seconds (/ (- (get-internal-real-time) start) internal-time-units-per-second)))
+               (ok (member :output (compute-protocol:sandbox-result-truncated r)))
+               (ok (< seconds 30)
+                   (format nil "back after ~,1f s, exit code ~s" seconds (%code r))))))
+      (loop for (label . command) in *capped-commands*
+            do (testing (format nil "one-shot: ~a" label)
+                 (let ((before (%podman-output "ps" "-aq")))
+                   (capped (%live-backend) command)
+                   (ok (%eventually (lambda () (equal before (%podman-output "ps" "-aq"))))
+                       (format nil "no container left: ~s" (%podman-output "ps" "-a")))))
+               (testing (format nil "session: ~a" label)
+                 (compute-protocol:with-sandbox (s (%live-backend) '())
+                   (capped s command)
+                   (flet ((processes ()
+                            (%out (compute-protocol:run-sandboxed s '("ps" "-o" "args")))))
+                     (ok (%eventually (lambda ()
+                                        (let ((ps (processes)))
+                                          (not (or (search "yes" ps) (search "sleep 40" ps))))))
+                         (format nil "command gone: ~s" (processes))))))))))
+
 (deftest live-warm-session
   (live-lane
    (let* ((host (%live-tmp))

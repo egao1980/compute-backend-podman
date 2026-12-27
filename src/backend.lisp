@@ -20,9 +20,10 @@
 PROCESS-PROTOCOL:*PROCESS-BACKEND*, else a process-backend-uiop instance.")
    (kill-on-timeout :initarg :kill-on-timeout :accessor podman-kill-on-timeout
                     :initform t
-                    :documentation "T: when a session command passes its wall clock, also
-kill every process in the container except its init (`kill -s KILL -- -1`),
-since killing the `podman exec` client leaves the command running."))
+                    :documentation "T: when a session command passes its wall clock or its
+output is cut at the limit, also kill every process in the container except its
+init (`kill -s KILL -- -1`), background processes of earlier commands included:
+the command outlives its `podman exec` client."))
   (:documentation
    "Rootless podman backend. One-shot `podman run --rm`, warm sessions on
 `podman exec`, `podman cp`, `podman build`. Every call goes through
@@ -184,7 +185,7 @@ mounts, env, working directory."
   (loop for mount in (compute-protocol:sandbox-spec-mounts spec)
         append (list "-v" (mount-volume-arg mount))))
 
-(defun podman-argv (spec &key default-image (program "podman"))
+(defun podman-argv (spec &key default-image name (program "podman"))
   "Build the one-shot `podman run --rm` argv for SPEC. Does not invoke podman.
 
 :none and a SANDBOX-NETWORK-POLICY start with `--network none`. :allow
@@ -192,11 +193,12 @@ omits that flag. A policy also adds annotation
 `compute-protocol.egress-proxy=1` as a marker for a sidecar that must
 call ASSERT-EGRESS-ALLOWED. Podman/CNI do not filter host/port.
 Mounts are `-v src:dst:ro|rw`; :DIRECTORY → `-w`; :INPUT → `-i`; :ENV → `-e K=V`,
-`--unsetenv K` for a NIL value. Then `--`, the image (IMAGE-REFERENCE-P, else
-COMPUTE-PROTOCOL:COMPUTE-ERROR) and the command."
+`--unsetenv K` for a NIL value; NAME → `--name`. Then `--`, the image
+(IMAGE-REFERENCE-P, else COMPUTE-PROTOCOL:COMPUTE-ERROR) and the command."
   (let ((spec (compute-protocol:coerce-sandbox-spec spec)))
     (append
      (list program "run" "--rm")
+     (when name (list "--name" name))
      (%input-args spec)
      (%container-options spec)
      (let ((wall (compute-protocol:sandbox-spec-wall-clock spec)))
@@ -312,16 +314,20 @@ cannot be started → COMPUTE-PROTOCOL:COMPUTE-ERROR."
                                     (and (plusp (length o)) o)))))))
   out)
 
-(defun %run-with-wall-clock (backend spec argv &key on-timeout)
-  "Run ARGV under SPEC's wall clock → SANDBOX-RESULT. Past it: ON-TIMEOUT,
-then COMPUTE-PROTOCOL:SANDBOX-TIMEOUT with restarts EXTEND-LIMIT (run again
-with more seconds), ABORT-EXECUTION and ABORT (→ NIL)."
+(defun %run-with-wall-clock (backend spec argv &key stop)
+  "Run ARGV under SPEC's wall clock → SANDBOX-RESULT. Past it:
+COMPUTE-PROTOCOL:SANDBOX-TIMEOUT with restarts EXTEND-LIMIT (run again with more
+seconds), ABORT-EXECUTION and ABORT (→ NIL). STOP, a function, is called when the
+command may run on without its podman client: past the wall clock, and when its
+output was cut."
   (let ((limit (compute-protocol:sandbox-spec-wall-clock spec))
         (input (compute-protocol:sandbox-spec-input spec)))
     (loop
       (multiple-value-bind (code out err truncated)
           (%run-podman backend argv :input input :timeout limit :spec spec
                                     :output-limit (%output-limit spec))
+        (when (and stop (or truncated (eq code :timeout)))
+          (funcall stop))
         (unless (eq code :timeout)
           (return (compute-protocol:make-sandbox-result
                    :exit-code code
@@ -329,7 +335,6 @@ with more seconds), ABORT-EXECUTION and ABORT (→ NIL)."
                    :stderr err
                    :truncated truncated
                    :artifacts (compute-protocol:sandbox-spec-artifacts spec))))
-        (when on-timeout (funcall on-timeout))
         (let ((extra
                 (restart-case
                     (error 'compute-protocol:sandbox-timeout
@@ -359,20 +364,39 @@ with more seconds), ABORT-EXECUTION and ABORT (→ NIL)."
 ;;; ------------------------------------------------------------------
 ;;; One-shot
 
+(defun %container-name ()
+  (format nil "compute-~(~36r~)-~(~36r~)"
+          (get-universal-time)
+          (random (expt 36 6) (make-random-state t))))
+
+(defun %remove-container (backend container)
+  "`podman rm -f` CONTAINER (id or name). Never signals."
+  (ignore-errors
+    (%run-podman backend (podman-remove-argv container :program (podman-program backend))
+                 :timeout 120)))
+
 (defmethod compute-protocol:run-sandboxed ((backend podman-compute-backend) spec)
+  ;; The container outlives its client: named, so that it can be removed when the
+  ;; output was cut (the client died of SIGPIPE) or on a non-local exit.
   (let* ((spec (compute-protocol:coerce-sandbox-spec spec))
+         (name (%container-name))
          (argv (podman-argv spec :default-image (podman-default-image backend)
-                                 :program (podman-program backend))))
-    (multiple-value-bind (code out err truncated)
-        (%run-podman backend argv :input (compute-protocol:sandbox-spec-input spec)
-                                  :spec spec
-                                  :output-limit (%output-limit spec))
-      (compute-protocol:make-sandbox-result
-       :exit-code code
-       :stdout out
-       :stderr err
-       :truncated truncated
-       :artifacts (compute-protocol:sandbox-spec-artifacts spec)))))
+                                 :name name
+                                 :program (podman-program backend)))
+         (ended nil))
+    (unwind-protect
+         (multiple-value-bind (code out err truncated)
+             (%run-podman backend argv :input (compute-protocol:sandbox-spec-input spec)
+                                       :spec spec
+                                       :output-limit (%output-limit spec))
+           (setf ended (null truncated))
+           (compute-protocol:make-sandbox-result
+            :exit-code code
+            :stdout out
+            :stderr err
+            :truncated truncated
+            :artifacts (compute-protocol:sandbox-spec-artifacts spec)))
+      (unless ended (%remove-container backend name)))))
 
 ;;; ------------------------------------------------------------------
 ;;; Warm sessions
@@ -384,14 +408,9 @@ with more seconds), ABORT-EXECUTION and ABORT (→ NIL)."
   (:documentation "A warm session: one container, alive from OPEN-SANDBOX to
 CLOSE-SANDBOX. RUN-SANDBOXED on it is `podman exec`."))
 
-(defun %session-name ()
-  (format nil "compute-~(~36r~)-~(~36r~)"
-          (get-universal-time)
-          (random (expt 36 6) (make-random-state t))))
-
 (defmethod compute-protocol:open-sandbox ((backend podman-compute-backend) spec)
   (let* ((spec (compute-protocol:coerce-sandbox-spec spec))
-         (name (%session-name))
+         (name (%container-name))
          (argv (podman-open-argv spec :default-image (podman-default-image backend)
                                       :name name
                                       :program (podman-program backend))))
@@ -423,21 +442,18 @@ CLOSE-SANDBOX. RUN-SANDBOXED on it is `podman exec`."))
          (argv (podman-exec-argv id spec :program program)))
     (%run-with-wall-clock
      backend spec argv
-     :on-timeout (lambda ()
-                   (when (podman-kill-on-timeout backend)
-                     (ignore-errors
-                      (%run-podman backend (podman-kill-argv id :program program)
-                                   :timeout 30)))))))
+     :stop (lambda ()
+             (when (podman-kill-on-timeout backend)
+               (ignore-errors
+                 (%run-podman backend (podman-kill-argv id :program program)
+                              :timeout 30)))))))
 
 (defmethod compute-protocol:close-sandbox ((session podman-sandbox-session))
   "`podman rm -f`. Idempotent; never signals."
   (unless (podman-session-closed-p session)
     (setf (podman-session-closed-p session) t)
-    (let ((backend (compute-protocol:sandbox-session-backend session)))
-      (ignore-errors
-       (%run-podman backend (podman-remove-argv (podman-session-container-id session)
-                                                :program (podman-program backend))
-                    :timeout 120))))
+    (%remove-container (compute-protocol:sandbox-session-backend session)
+                       (podman-session-container-id session)))
   nil)
 
 ;;; ------------------------------------------------------------------
